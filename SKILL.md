@@ -12,13 +12,15 @@ is committed, and uncommitted edits never leak into it; `status` says "Uncommitt
 matches the last commit" for that case. `gdocsync.py` talks to the Google Docs and Drive APIs directly
 with gdocs-mcp's sign-in (`~/.gdocs-mcp`).
 
-The review flow in `browse`: review an edit once on the local edits page and **⇪ commit accepted**
-there (it commits each file whose changes are all accepted, as it reads on disk, then exports again);
-the Google Docs page then shows only committed changes not yet published, to publish. Edit sessions
-working in parallel, each in a git worktree of its own, are reviewed apart: `browse` gives every other
-worktree with uncommitted Markdown edits its own edits page, listed above the docs on the Google Docs
-page (session, branch, edited docs, review ↗), whose commit accepted commits on the session's branch and
-lands the commit on the repo's own checkout (`--commit-into`).
+The review flow in `browse`: the repo's docs are one project in docdiff, one page whose header shows
+the versions a change passes through, "my edits → committed → Google Docs", each arrow a diff with what
+it has left. Review an edit once on the first and **⇪ commit accepted** there (it commits each file
+whose changes are all accepted, as it reads on disk, then exports again); the commit's changes arrive on
+the second already accepted, to publish with **⇪ publish accepted**. Edit sessions working in parallel,
+each in a git worktree of its own, are reviewed apart: `browse` gives every other worktree with
+uncommitted Markdown edits a link of its own into committed ("session <worktree>"), whose commit
+accepted commits on the session's branch and lands the commit on the repo's own checkout
+(`--commit-into`).
 
 ```bash
 python3 -I ~/.claude/skills/gdocsync/gdocsync.py --repo <repo> status
@@ -31,18 +33,17 @@ python3 -I ~/.claude/skills/gdocsync/gdocsync.py --repo <repo> export [<file.md>
 python3 -I ~/.claude/skills/gdocsync/gdocsync.py --repo <repo> browse
 ```
 
-`browse` is the project browser: it exports every mapped doc and hands over to docdiff on the export
-(run it with `run_in_background`, then open the `URL:` it prints in the built-in browser). The page
-lists every Markdown file, its name a link to the doc below, with a link to its Google Doc, where it
-stands in one sentence (as `status` says it) and its open comments. The sentence covers the three
-versions of a doc: committed, uncommitted edits, and the Google Doc ("Uncommitted edits, already in the
-Google Doc"), with a link to each comparison that has something: "uncommitted edits ↗" opens a second
-docdiff page of the repo's uncommitted edits (against `HEAD`, started in the background, with the Google
-Docs' comments on them, ↻ Google Docs and commit accepted) at that doc,
-"what a push would change ↓" the doc below. Below, every mapped doc shows with its comments marked, one
-that differs as what a push would change, to accept and publish there with "⇪ publish accepted". The
-Review panel's ↻ Google Docs exports again in the background, for new comments and edits made in the
-Google Docs, without leaving the page.
+`browse` is the project browser: it exports every mapped doc and hands over to docdiff (run it with
+`run_in_background`, then open the `URL:` it prints, `http://127.0.0.1:7878/<repo>/`, in the built-in
+browser). The page opens on the first link with something to do; a click on another link in the header
+swaps the diff below, at the same doc and paragraph. Above the diff, every Markdown file is listed, its
+name a link to the doc below, with what it has left on each link ("6 to review", "3 to publish", "in
+step"; a count on another link opens the doc there), a link to its Google Doc, with whether it was
+edited there since the last push or never pushed from here, and its open comments. Both links have the
+Google Docs' comments marked and ↻ Google Docs. On committed → Google Docs every mapped doc shows, one
+that differs as what a push would change, to accept and publish there with "⇪ publish accepted"; what
+was accepted before its commit is accepted there already. The Review panel's ↻ Google Docs exports again
+in the background, for new comments and edits made in the Google Docs, without leaving the page.
 
 `status` says the same sentence per doc: whether the Markdown is committed, whether the Google Doc
 matches it (or how many changes a push would make), and whether the Google Doc was edited since the
@@ -57,7 +58,7 @@ replies: [{author, time, text}], fate, url}]}`, `fate` being `goes` when a push 
 some of it, and `url` opening the Google Doc on the comment; `docs.json` lists every Markdown file but
 README.md, with its Google Doc and where it stands, `[{file, title, url, local (committed, uncommitted or
 new), unpublished (changes a push would make), edited (paragraphs edited in the Google Doc since the last
-push; null if never pushed), stand (the sentence), comments, local_diff}]`, in the order README.md links them and titled with its words for each (others after, titled by their first
+push; null if never pushed), stand (the sentence), comments}]`, in the order README.md links them and titled with its words for each (others after, titled by their first
 heading).
 
 `push --target T` publishes only some of the changes: T is a Markdown file made from the last export,

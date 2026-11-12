@@ -22,9 +22,9 @@ its Google Doc text with some of the Markdown's changes taken in. Paragraphs tha
 get FILE's styles and links; the others keep the Google Doc's. It stops if the Google Doc or FILE
 changed since the export.
 
-browse exports every mapped doc and opens docdiff on the export: a page that lists every Markdown file
-with its Google Doc and where the two stand, and shows each doc that differs as what a push would
-change, to accept and publish there.
+browse exports every mapped doc and opens docdiff on the repo's docs as one project: a page that lists
+every Markdown file with its Google Doc, and shows the uncommitted edits, to accept and commit, and
+then what a push of the commits would change, to accept and publish there.
 
 State lives in ~/.gdocsync/<repo name>/: map.json (file -> document id) and snapshots/ (each Google
 Doc's paragraphs as the last push left them). Credentials are gdocs-mcp's, in ~/.gdocs-mcp.
@@ -731,8 +731,9 @@ def export(g, repo, names, where):
     every Markdown file with its Google Doc and where the two stand, as status prints it. What each side
     read is kept in the state too, so push --target can tell that a target made from it is current."""
     where.mkdir(parents=True, exist_ok=True)
-    run = lambda *a: subprocess.run(['git', '-C', where, '-c', 'user.name=gdocsync', '-c', 'user.email=gdocsync@localhost', *a],
-                                    capture_output=True, check=True)
+    run = lambda *a, text=None: subprocess.run(
+        ['git', '-C', where, '-c', 'user.name=gdocsync', '-c', 'user.email=gdocsync@localhost', *a],
+        input=text, capture_output=True, check=True, text=True).stdout.strip()
     if not (where / '.git').exists():
         run('init', '-q')
     sides, notes = {}, json.loads((where / 'comments.json').read_text()) if (where / 'comments.json').exists() else {}
@@ -750,24 +751,23 @@ def export(g, repo, names, where):
         todo, cs = steps(gblocks, mblocks), g.open_comments(repo.map[name])
         notes[name] = [{**c, 'quote': norm(c['quote']), 'fate': comment_fate(c['quote'], gblocks, mblocks, todo)}
                        for c in cs if c['quote']]
-        was = docs.get(name, {})
         docs[name] = {'file': name, 'title': titles.get(name) or first_heading(repo.root / name) or name,
                       'url': f'https://docs.google.com/document/d/{repo.map[name]}/edit',
                       **standing(repo, name, gblocks, mblocks), 'comments': len(cs)}
-        # browse's link to the doc's uncommitted edits holds while there are some.
-        if docs[name]['local'] != 'committed' and was.get('local_diff'):
-            docs[name]['local_diff'] = was['local_diff']
     # Markdown files with no Google Doc are listed too, so the list is the whole repo, but for README.md.
     for p in repo.root.glob('*.md'):
         if p.name not in repo.map and p.name != 'README.md':
             docs[p.name] = {'file': p.name, 'title': titles.get(p.name) or first_heading(p) or p.name, 'url': None,
                             **standing(repo, p.name), 'comments': 0}
     docs.pop('README.md', None)
+    # The Google side is committed as blobs, never written to the working tree: a diff tool that reads
+    # the tree meanwhile sees the Markdown there, the last export's or this one's, not a Google Doc's text.
+    head = subprocess.run(['git', '-C', where, 'rev-parse', '--verify', '--quiet', 'HEAD'], capture_output=True, text=True).stdout.strip()
     for name, (google, _) in sides.items():
-        (where / name).write_text(google)
-    run('add', '--', *sides)
-    run('commit', '-q', '--allow-empty', '-m', 'Google Docs ' + time.strftime('%Y-%m-%d %H:%M'))
-    run('tag', '-f', 'google')
+        run('update-index', '--add', '--cacheinfo', f'100644,{run("hash-object", "-w", "--stdin", text=google)},{name}')
+    commit = run('commit-tree', run('write-tree'), *(['-p', head] if head else []), '-m', 'Google Docs ' + time.strftime('%Y-%m-%d %H:%M'))
+    run('update-ref', 'HEAD', commit)
+    run('tag', '-f', 'google', commit)
     for name, (_, markdown) in sides.items():
         (where / name).write_text(markdown)
     (where / 'comments.json').write_text(json.dumps(notes, indent=1, ensure_ascii=False))
@@ -792,28 +792,18 @@ def first_heading(path):
     return m.group(1).strip() if m else None
 
 
-def edits_page(repo, path, where, refresh, log, into=None):
-    """The URL of docdiff's page of a checkout's uncommitted edits (path: the repo's own, or an edit
-    session's worktree), with the Google Docs' comments on them (where: the export), ↻ Google Docs and
-    commit accepted, which exports again after (refresh); a session's commit also lands on the repo's own
-    checkout (into). Started in the background (or already running); None if it does not come up within
-    a minute."""
+def started(args, log):
+    """Starts a docdiff review in the background (or finds it running, and has it rebuilt); whether it came
+    up within a minute."""
     with open(log, 'w') as out:
-        p = subprocess.Popen([sys.executable, '-I', str(DOCDIFF), '--repo', str(path), '--base', 'HEAD',
-                              '--comments', str(where / 'comments.json'), '--refresh', refresh,
-                              '--commit', '--after-commit', refresh, '--serve',
-                              # A session's page keeps its accepts apart from the repo's own page, as a review of its
-                              # own in ~/.docdiff.
-                              *(['--commit-into', str(into), '--name', re.sub(r'[^A-Za-z0-9_.-]+', '-', f'{repo.root.name}-{path.name}')] if into else [])],
-                             stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        p = subprocess.Popen([sys.executable, '-I', str(DOCDIFF), *args], stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     for _ in range(600):
-        m = re.search(r'^URL: (\S+)', log.read_text(), re.M)
-        if m:
-            return m.group(1)
+        if re.search(r'^URL: ', log.read_text(), re.M):
+            return True
         if p.poll() is not None:
-            return None
+            return False
         time.sleep(0.1)
-    return None
+    return False
 
 
 def sessions(repo):
@@ -837,12 +827,12 @@ def sessions(repo):
 
 
 def browse(g, repo):
-    """Exports every mapped doc, then hands over to docdiff on the export, with its docs list on top,
-    every mapped doc named so one in step shows too, publishing through push --target, then export, and
-    ↻ Google Docs through export.
-    With uncommitted edits, a second docdiff page shows them against the last commit, with the Google Docs'
-    comments on them, and each doc that has some links to it there; each edit session in a worktree of its
-    own gets such a page too, listed above the docs, whose commits land on the repo's own checkout."""
+    """Exports every mapped doc, then hands over to docdiff with the repo's docs as one project there: one
+    page, with a link per step a change takes to the Google Docs. The uncommitted edits against the last
+    commit, to review and commit (which exports again); each edit session's in a worktree of its own, its
+    accepts kept apart, whose commits also land on the repo's own checkout; and the commits against the
+    Google Docs, every mapped doc named so one in step shows too, to publish through push --target, then
+    export. Each has the docs list on top, the Google Docs' comments and ↻ Google Docs (export)."""
     if not DOCDIFF.exists():
         sys.exit(f'{DOCDIFF}: docdiff not found')
     where = repo.state / f'{repo.root.name}-google'
@@ -850,26 +840,20 @@ def browse(g, repo):
     names = sorted((n for n in repo.map if (repo.root / n).exists()), key=lambda n: (order.get(n, len(order)), n))
     export(g, repo, names, where)
     me = ' '.join(map(shlex.quote, [sys.executable, '-I', str(pathlib.Path(__file__).resolve()), '--repo', str(repo.root)]))
-    docs = json.loads((where / 'docs.json').read_text())
-    if any(d['local'] != 'committed' for d in docs):
-        url = edits_page(repo, repo.root, where, f'{me} export', repo.state / 'local-docdiff.log')
-        for d in docs:
-            d.pop('local_diff', None)
-            if url and d['local'] != 'committed':
-                d['local_diff'] = f'{url}#file={urllib.parse.quote(d["file"])}&view=diff'
-        (where / 'docs.json').write_text(json.dumps(docs, indent=1, ensure_ascii=False))
-    # Each edit session in a worktree of its own gets its page, listed on the Google page.
-    found = sessions(repo)
-    for x in found:
-        x['url'] = edits_page(repo, x['path'], where, f'{me} export', repo.state / f'session-{x["name"]}.log', into=repo.root)
-    (where / 'sessions.json').write_text(json.dumps(found, indent=1, ensure_ascii=False))
+    named = lambda words: re.sub(r'[^A-Za-z0-9_.-]+', '-', words).lstrip('.-')
+    # The project has the name docdiff gives the review of the repo's own edits, the first of its links.
+    shared = ['--project', named(repo.root.name), '--comments', str(where / 'comments.json'), '--docs', str(where / 'docs.json'),
+              '--refresh', f'{me} export', '--serve']
+    edits = ['--base', 'HEAD', *shared, '--commit', '--after-commit', f'{me} export']
+    started(['--repo', str(repo.root), *edits, '--link', 'edits', 'my edits', 'committed'], repo.state / 'local-docdiff.log')
+    for x in sessions(repo):
+        started(['--repo', x['path'], *edits, '--link', 'session-' + named(x['name']).replace('.', '-'), f'session {x["name"]}', 'committed',
+                 '--commit-into', str(repo.root), '--name', named(f'{repo.root.name}-{x["name"]}')], repo.state / f'session-{x["name"]}.log')
     sys.stdout.flush()
-    os.execv(sys.executable, [sys.executable, '-I', str(DOCDIFF), '--repo', str(where), '--base', 'google',
-                              '--sessions', str(where / 'sessions.json'),
-                              '--comments', str(where / 'comments.json'), '--docs', str(where / 'docs.json'),
+    os.execv(sys.executable, [sys.executable, '-I', str(DOCDIFF), '--repo', str(where), '--base', 'google', *shared,
+                              '--link', 'google', 'committed', 'Google Docs',
                               '--new-label', f'Markdown of {repo.root.name}, as exported',
-                              '--publish', f'{me} push {{file}} --target {{target}} && {me} export {{file}}',
-                              '--refresh', f'{me} export', '--serve', *names])
+                              '--publish', f'{me} push {{file}} --target {{target}} && {me} export {{file}}', *names])
 
 
 def as_markdown(blocks):
