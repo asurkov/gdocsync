@@ -12,7 +12,12 @@ is committed, and uncommitted edits never leak into it; `status` says "Uncommitt
 matches the last commit" for that case. `gdocsync.py` talks to the Google Docs and Drive APIs directly
 with gdocs-mcp's sign-in (`~/.gdocs-mcp`).
 
-The review flow in `browse`: the repo's docs are one project in docdiff, one page whose header shows
+The review flow in `browse`, on redpen's code page: two reviews, "my edits → committed", a git review
+of the repo's docs (accept, then **Commit** there), and "committed → Google Docs", a review of the
+export (accept, then **Publish N to Google Docs**: `push --target`, then `export`). A change accepted and
+committed on the first comes to the second accepted, matched by its text as the export writes it
+(`exported()`); the second page exports again by itself once a commit handed changes on. With
+`browse --docdiff-page`, docdiff's project page instead: the repo's docs are one project in docdiff, one page whose header shows
 the versions a change passes through, "my edits → committed → Google Docs", each arrow a diff with what
 it has left. Review an edit once on the first and **⇪ commit accepted** there (it commits each file
 whose changes are all accepted, as it reads on disk, then exports again); the commit's changes arrive on
@@ -33,7 +38,10 @@ python3 -I ~/.claude/skills/gdocsync/gdocsync.py --repo <repo> export [<file.md>
 python3 -I ~/.claude/skills/gdocsync/gdocsync.py --repo <repo> browse
 ```
 
-`browse` is the project browser: it exports every mapped doc and hands over to docdiff (run it with
+`browse` exports every mapped doc and prints the two code-page reviews' addresses, "my edits →
+committed: http://…" and "committed → Google Docs: http://…"; open them in the built-in browser. The
+review of the Google Docs lists each doc that differs, its open comments on the lines they quote.
+`browse --docdiff-page` is docdiff's project browser instead: it exports every mapped doc and hands over to docdiff (run it with
 `run_in_background`, then open the `URL:` it prints, `http://127.0.0.1:7878/<repo>/`, in the built-in
 browser). The page opens on the first link with something to do; a click on another link in the header
 swaps the diff below, at the same doc and paragraph. Above the diff, every Markdown file is listed, its
