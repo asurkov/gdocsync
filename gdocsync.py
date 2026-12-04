@@ -22,19 +22,17 @@ its Google Doc text with some of the Markdown's changes taken in. Paragraphs tha
 get FILE's styles and links; the others keep the Google Doc's. It stops if the Google Doc or FILE
 changed since the export.
 
-browse exports every mapped doc and opens docdiff on the repo's docs as one project: a page that lists
-every Markdown file with its Google Doc, and shows the uncommitted edits, to accept and commit, and
-then what a push of the commits would change, to accept and publish there.
+browse exports every mapped doc and opens two reviews on redpen's code page: the uncommitted edits, to
+accept and commit, and what a push of the commits would change, to accept and publish there.
 
 State lives in ~/.gdocsync/<repo name>/: map.json (file -> document id) and snapshots/ (each Google
 Doc's paragraphs as the last push left them). Credentials are gdocs-mcp's, in ~/.gdocs-mcp.
 """
-import argparse, difflib, html, json, os, pathlib, re, shlex, string, subprocess, sys, time, urllib.error, urllib.parse
+import argparse, difflib, html, json, pathlib, re, shlex, string, subprocess, sys, time, urllib.error, urllib.parse
 import urllib.request
 
 AUTH = pathlib.Path('~/.gdocs-mcp').expanduser()
 STATE = pathlib.Path('~/.gdocsync').expanduser()
-DOCDIFF = pathlib.Path(__file__).resolve().parent.parent / 'docdiff' / 'docdiff.py'
 REDPEN = pathlib.Path(__file__).resolve().parent.parent / 'redpen' / 'code' / 'review.py'
 DOCS = 'https://docs.googleapis.com/v1/documents'
 DRIVE = 'https://www.googleapis.com/drive/v3/files'
@@ -793,81 +791,27 @@ def first_heading(path):
     return m.group(1).strip() if m else None
 
 
-def started(args, log):
-    """Starts a docdiff review in the background (or finds it running, and has it rebuilt); whether it came
-    up within a minute."""
-    with open(log, 'w') as out:
-        p = subprocess.Popen([sys.executable, '-I', str(DOCDIFF), *args], stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
-    for _ in range(600):
-        if re.search(r'^URL: ', log.read_text(), re.M):
-            return True
-        if p.poll() is not None:
-            return False
-        time.sleep(0.1)
-    return False
-
-
-def sessions(repo):
-    """Edit sessions working apart: the repo's other worktrees with Markdown edited and not committed,
-    [{name, path, branch, docs}], docs the names of those files."""
-    found, cur = [], {}
-    listing = subprocess.run(['git', '-C', repo.root, 'worktree', 'list', '--porcelain'], capture_output=True, text=True).stdout
-    for line in listing.splitlines() + ['']:
-        if line:
-            k, _, v = line.partition(' ')
-            cur[k] = v
-            continue
-        path = pathlib.Path(cur.get('worktree', ''))
-        if cur.get('worktree') and path.resolve() != repo.root.resolve():
-            status = subprocess.run(['git', '-C', path, 'status', '--porcelain', '-uall'], capture_output=True, text=True).stdout
-            docs = [f for f in (l[3:].split(' -> ')[-1] for l in status.splitlines()) if f.endswith('.md')]
-            if docs:
-                found.append({'name': path.name, 'path': str(path), 'branch': cur.get('branch', '').removeprefix('refs/heads/') or None, 'docs': docs})
-        cur = {}
-    return found
-
-
-def browse(g, repo, docdiff_page=False):
+def browse(g, repo):
     """Exports every mapped doc, then opens the steps a change takes to the Google Docs on redpen's code
     page: the uncommitted edits as a git review of the repo's docs, to review and commit there; and the
     commits against the Google Docs as a review of the export, to publish through push --target, then
     export, with the Google Docs' comments and ↻ Google Docs (export). A change accepted and committed on
     the first comes to the second accepted (redpen's accept once), the export made again for it. Prints
-    each page's address. With docdiff_page, docdiff's own project page instead (below), which also has
-    each edit session's worktree."""
+    each page's address."""
     where = repo.state / f'{repo.root.name}-google'
     order, _ = readme_order(repo)
     names = sorted((n for n in repo.map if (repo.root / n).exists()), key=lambda n: (order.get(n, len(order)), n))
     me = ' '.join(map(shlex.quote, [sys.executable, '-I', str(pathlib.Path(__file__).resolve()), '--repo', str(repo.root)]))
-    if not docdiff_page:
-        if not REDPEN.exists():
-            sys.exit(f'{REDPEN}: redpen not found')
-        export(g, repo, names, where)
-        for label, args in (('my edits → committed', ['--git', str(repo.root), '--docs']),
-                            ('committed → Google Docs', ['--gdocs', str(where), '--refresh', f'{me} export', '--publish',
-                                                         f'{me} push {{file}} --target {{target}} && {me} export {{file}}'])):
-            ran = subprocess.run([sys.executable, '-I', str(REDPEN), *args], capture_output=True, text=True)
-            if ran.returncode:
-                sys.exit(f'{label}: {(ran.stderr or ran.stdout).strip()}')
-            print(f'{label}: {ran.stdout.strip().splitlines()[-1]}')
-        return
-    if not DOCDIFF.exists():
-        sys.exit(f'{DOCDIFF}: docdiff not found')
+    if not REDPEN.exists():
+        sys.exit(f'{REDPEN}: redpen not found')
     export(g, repo, names, where)
-    named = lambda words: re.sub(r'[^A-Za-z0-9_.-]+', '-', words).lstrip('.-')
-    # The project has the name docdiff gives the review of the repo's own edits, the first of its links.
-    shared = ['--project', named(repo.root.name), '--comments', str(where / 'comments.json'), '--docs', str(where / 'docs.json'),
-              '--refresh', f'{me} export', '--serve']
-    edits = ['--base', 'HEAD', *shared, '--commit', '--after-commit', f'{me} export']
-    started(['--repo', str(repo.root), *edits, '--link', 'edits', 'my edits', 'committed'], repo.state / 'local-docdiff.log')
-    for x in sessions(repo):
-        started(['--repo', x['path'], *edits, '--link', 'session-' + named(x['name']).replace('.', '-'), f'session {x["name"]}', 'committed',
-                 '--commit-into', str(repo.root), '--name', named(f'{repo.root.name}-{x["name"]}')], repo.state / f'session-{x["name"]}.log')
-    sys.stdout.flush()
-    os.execv(sys.executable, [sys.executable, '-I', str(DOCDIFF), '--repo', str(where), '--base', 'google', *shared,
-                              '--link', 'google', 'committed', 'Google Docs',
-                              '--new-label', f'Markdown of {repo.root.name}, as exported',
-                              '--publish', f'{me} push {{file}} --target {{target}} && {me} export {{file}}', *names])
+    for label, args in (('my edits → committed', ['--git', str(repo.root), '--docs']),
+                        ('committed → Google Docs', ['--gdocs', str(where), '--refresh', f'{me} export', '--publish',
+                                                     f'{me} push {{file}} --target {{target}} && {me} export {{file}}'])):
+        ran = subprocess.run([sys.executable, '-I', str(REDPEN), *args], capture_output=True, text=True)
+        if ran.returncode:
+            sys.exit(f'{label}: {(ran.stderr or ran.stdout).strip()}')
+        print(f'{label}: {ran.stdout.strip().splitlines()[-1]}')
 
 
 def exported(mblocks):
@@ -910,8 +854,7 @@ def main():
     s = sub.add_parser('export')
     s.add_argument('files', nargs='*')
     s.add_argument('--to')
-    s = sub.add_parser('browse')
-    s.add_argument('--docdiff-page', action='store_true', help="docdiff's project page instead of redpen's code page")
+    sub.add_parser('browse')
     a = p.parse_args()
     repo, g = Repo(a.repo), Google()
     name = getattr(a, 'file', None)
@@ -920,7 +863,7 @@ def main():
     if a.cmd == 'status':
         status(g, repo)
     elif a.cmd == 'browse':
-        browse(g, repo, a.docdiff_page)
+        browse(g, repo)
     elif a.cmd == 'export':
         names = a.files or sorted(n for n in repo.map if (repo.root / n).exists())
         for n in names:

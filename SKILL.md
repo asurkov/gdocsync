@@ -16,16 +16,7 @@ The review flow in `browse`, on redpen's code page: two reviews, "my edits → c
 of the repo's docs (accept, then **Commit** there), and "committed → Google Docs", a review of the
 export (accept, then **Publish N to Google Docs**: `push --target`, then `export`). A change accepted and
 committed on the first comes to the second accepted, matched by its text as the export writes it
-(`exported()`); the second page exports again by itself once a commit handed changes on. With
-`browse --docdiff-page`, docdiff's project page instead: the repo's docs are one project in docdiff, one page whose header shows
-the versions a change passes through, "my edits → committed → Google Docs", each arrow a diff with what
-it has left. Review an edit once on the first and **⇪ commit accepted** there (it commits each file
-whose changes are all accepted, as it reads on disk, then exports again); the commit's changes arrive on
-the second already accepted, to publish with **⇪ publish accepted**. Edit sessions working in parallel,
-each in a git worktree of its own, are reviewed apart: `browse` gives every other worktree with
-uncommitted Markdown edits a link of its own into committed ("session <worktree>"), whose commit
-accepted commits on the session's branch and lands the commit on the repo's own checkout
-(`--commit-into`).
+(`exported()`); the second page exports again by itself once a commit handed changes on.
 
 ```bash
 python3 -I ~/.claude/skills/gdocsync/gdocsync.py --repo <repo> status
@@ -41,17 +32,6 @@ python3 -I ~/.claude/skills/gdocsync/gdocsync.py --repo <repo> browse
 `browse` exports every mapped doc and prints the two code-page reviews' addresses, "my edits →
 committed: http://…" and "committed → Google Docs: http://…"; open them in the built-in browser. The
 review of the Google Docs lists each doc that differs, its open comments on the lines they quote.
-`browse --docdiff-page` is docdiff's project browser instead: it exports every mapped doc and hands over to docdiff (run it with
-`run_in_background`, then open the `URL:` it prints, `http://127.0.0.1:7878/<repo>/`, in the built-in
-browser). The page opens on the first link with something to do; a click on another link in the header
-swaps the diff below, at the same doc and paragraph. Above the diff, every Markdown file is listed, its
-name a link to the doc below, with what it has left on each link ("6 to review", "3 to publish", "in
-step"; a count on another link opens the doc there), a link to its Google Doc, with whether it was
-edited there since the last push or never pushed from here, and its open comments. Both links have the
-Google Docs' comments marked and ↻ Google Docs. On committed → Google Docs every mapped doc shows, one
-that differs as what a push would change, to accept and publish there with "⇪ publish accepted"; what
-was accepted before its commit is accepted there already. The Review panel's ↻ Google Docs exports again
-in the background, for new comments and edits made in the Google Docs, without leaving the page.
 
 `status` says the same sentence per doc: whether the Markdown is committed, whether the Google Doc
 matches it (or how many changes a push would make), and whether the Google Doc was edited since the
