@@ -588,7 +588,12 @@ def push(g, repo, name, dry_run=False, force=False, target=None):
             continue
         _, i1, i2, j1, j2 = todo[-1]
         at = insertion_point(doc, gblocks, i1)
-        reqs = [{'deleteContentRange': {'range': {'startIndex': gblocks[i1]['start'], 'endIndex': gblocks[i2 - 1]['end']}}}] if i2 > i1 else []
+        start, end = gblocks[i1]['start'], gblocks[i2 - 1]['end'] if i2 > i1 else 0
+        if i2 > i1 and end >= doc['body']['content'][-1]['endIndex']:
+            # The document's final newline cannot be deleted: with nothing to insert, take the
+            # newline before the blocks instead; otherwise keep the final one.
+            start, end = (start - 1, end - 1) if j2 == j1 and i1 > 0 else (start, end - 1)
+        reqs = [{'deleteContentRange': {'range': {'startIndex': start, 'endIndex': end}}}] if i2 > i1 and end > start else []
         new = mblocks[j1:j2]
         tables = [n for n, (k, _) in enumerate(new) if k == 'table']
         if tables and tables[0] == 0:
